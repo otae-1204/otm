@@ -575,7 +575,7 @@ try {
     record("150% 缩放：没有 pageerror", errors.length === 0, errors.join(" | "));
     await context.close();
   }
-  // ——— 10. 设置的叠加层页：管理员开关在那儿，说明只有一行 ———
+  // ——— 10. 设置的叠加层页：开关都在、屏幕一行、说明只有一行 ———
   {
     const ctx = await browser.newContext({ viewport: MAIN, deviceScaleFactor: 1 });
     const main = await ctx.newPage();
@@ -599,7 +599,9 @@ try {
     );
     record(
       "叠加层页的开关都在",
-      ["启用", "大小", "不透明度", "视野范围", "形状", "朝向", "对局外隐藏"].every((k) => rows.some((t) => t.startsWith(k))),
+      ["启用", "大小", "不透明度", "视野范围", "形状", "朝向", "屏幕", "对局外隐藏"].every((k) =>
+        rows.some((t) => t.startsWith(k)),
+      ),
       rows.join(" | "),
     );
     // 提权那一项按主审的要求撤掉了：热键其实收得到，不是权限问题
@@ -610,8 +612,163 @@ try {
       notes.length === 1 && notes[0].includes("官方未表态") && notes[0].length < 40,
       notes.join(" / "),
     );
+    // 屏幕：浏览器里没有外壳，只有"跟随游戏"这一项；真屏名由外壳给
+    const screenRow = rows.find((t) => t.startsWith("屏幕")) ?? "";
+    record("屏幕一行只有跟随游戏（浏览器里没有外壳）", screenRow.includes("跟随游戏"), screenRow);
     await shot(main, "38-settings-overlay.png");
     record("设置页没有 pageerror", errs.length === 0, errs.join(" | "));
+    await ctx.close();
+  }
+
+  // ——— 11. 热键页：同一个键绑两个功能要标红，按住/切换能点着改 ———
+  // 先照默认键位截一张（CapsLock 按住展开，其余切换）
+  {
+    const ctx = await browser.newContext({ viewport: MAIN, deviceScaleFactor: 1 });
+    const main = await ctx.newPage();
+    await main.addInitScript((p) => {
+      if (sessionStorage.getItem("otm.seeded")) return;
+      localStorage.setItem("otm.prefs", JSON.stringify(p));
+      sessionStorage.setItem("otm.seeded", "1");
+    }, prefsWith({}, { mockSpeed: 4 }));
+    await main.route("**/mock-events.jsonl", (route) =>
+      route.fulfill({ status: 200, contentType: "application/jsonl", body: jsonl(raidEvents()) }),
+    );
+    await main.goto(`${BASE}/`, { waitUntil: "domcontentloaded", timeout: 60000 });
+    await main.waitForSelector(".status", { timeout: 60000 });
+    await main.locator(".tools .ib[title=\"设置\"]").click();
+    await main.locator(".tabs .tab", { hasText: "热键" }).click();
+    await main.waitForSelector(".sheet", { timeout: 20000 });
+    await shot(main, "43-settings-hotkeys.png");
+    await ctx.close();
+  }
+  {
+    const ctx = await browser.newContext({ viewport: MAIN, deviceScaleFactor: 1 });
+    const main = await ctx.newPage();
+    const errs = [];
+    main.on("pageerror", (e) => errs.push(String(e.stack || e).split("\n")[0]));
+    // 两个功能撞在同一个键上
+    const clash = { show: "F6", expand: "F6", preset: "F5", detail: "F7", adjust: "F8" };
+    await main.addInitScript((p) => {
+      if (sessionStorage.getItem("otm.seeded")) return;
+      localStorage.setItem("otm.prefs", JSON.stringify(p));
+      sessionStorage.setItem("otm.seeded", "1");
+    }, prefsWith({ hotkeys: clash }, { mockSpeed: 4 }));
+    await main.route("**/mock-events.jsonl", (route) =>
+      route.fulfill({ status: 200, contentType: "application/jsonl", body: jsonl(raidEvents()) }),
+    );
+    await main.goto(`${BASE}/`, { waitUntil: "domcontentloaded", timeout: 60000 });
+    await main.waitForSelector(".status", { timeout: 60000 });
+    await main.locator(".tools .ib[title=\"设置\"]").click();
+    await main.locator(".tabs .tab", { hasText: "热键" }).click();
+    await main.waitForSelector(".sheet", { timeout: 20000 });
+    const keys = await main.evaluate(() =>
+      [...document.querySelectorAll(".sheet .row")].map((n) => ({
+        text: n.textContent ?? "",
+        bad: !!n.querySelector(".key.bad"),
+        mode: (n.querySelector('.hold [aria-checked="true"]')?.textContent ?? "").trim(),
+        hasMode: !!n.querySelector(".hold"),
+      })),
+    );
+    const showRow = keys.find((r) => r.text.startsWith("显示 / 隐藏"));
+    const expandRow = keys.find((r) => r.text.startsWith("展开"));
+    record("同一个键绑两个功能：两行都标红", !!showRow?.bad && !!expandRow?.bad, JSON.stringify(keys.map((r) => [r.text.slice(0, 6), r.bad])));
+    record(
+      "没撞的行不标红",
+      keys.filter((r) => r.bad).length === 2,
+      keys.map((r) => `${r.text.slice(0, 5)}:${r.bad}`).join(" "),
+    );
+    // 热键页不加提示文字：红就是提示（AGENTS.md 少写字）
+    const notes = await main.evaluate(() => [...document.querySelectorAll(".sheet .note")].map((n) => n.textContent));
+    record("热键页不堆提示文字", notes.length === 0, notes.join(" / "));
+    // 叠加层页那一行提示还是留着（同一份冲突的总览）
+    await main.locator(".tabs .tab", { hasText: "叠加层" }).click();
+    await main.waitForTimeout(200);
+    const notes2 = await main.evaluate(() => [...document.querySelectorAll(".sheet .note")].map((n) => n.textContent));
+    record(
+      "叠加层页提示一行：用了同一个键",
+      notes2.length === 2 && notes2.some((n) => n.includes("用了同一个键")),
+      notes2.join(" / "),
+    );
+    await main.locator(".tabs .tab", { hasText: "热键" }).click();
+    await main.waitForTimeout(200);
+    // 展开默认是"按住"，别的默认"切换"
+    record(
+      "按住/切换按功能各自显示",
+      expandRow?.mode === "按住" && showRow?.mode === "切换",
+      `展开=${expandRow?.mode} 显示=${showRow?.mode}`,
+    );
+    const presetRow = keys.find((r) => r.text.startsWith("预设轮换"));
+    record(
+      "预设轮换没有按住/切换这一项",
+      presetRow?.hasMode === false && keys.filter((r) => r.hasMode).length === 4,
+      JSON.stringify(keys.map((r) => [r.text.slice(0, 5), r.hasMode])),
+    );
+    // 点一下展开那一行的"按住" → 变"切换"，写进偏好
+    await main.locator(".sheet .row", { hasText: "展开" }).locator(".hold span", { hasText: "切换" }).click();
+    await main.waitForTimeout(200);
+    const after = await main.evaluate(() => {
+      const p = JSON.parse(localStorage.getItem("otm.prefs") ?? "{}");
+      const row = [...document.querySelectorAll(".sheet .row")].find((n) =>
+        (n.textContent ?? "").startsWith("展开"),
+      );
+      return {
+        mode: (row?.querySelector('.hold [aria-checked="true"]')?.textContent ?? "").trim(),
+        stored: p?.overlay?.hotkeyModes ?? {},
+      };
+    });
+    record(
+      "点一下换成切换并写进偏好",
+      after.stored.expand === "toggle" && after.mode === "切换",
+      JSON.stringify(after),
+    );
+    const allModes = await main.evaluate(() => JSON.parse(localStorage.getItem("otm.prefs") ?? "{}")?.overlay?.hotkeyModes);
+    record(
+      "偏好里每个热键都有 mode",
+      !!allModes && ["show", "expand", "preset", "detail", "adjust"].every((k) => allModes[k] === "hold" || allModes[k] === "toggle"),
+      JSON.stringify(allModes),
+    );
+    await shot(main, "44-settings-hotkeys-clash.png");
+    record("热键页没有 pageerror", errs.length === 0, errs.join(" | "));
+    await ctx.close();
+  }
+
+  // ——— 12. 旧偏好（v5，热键还没有 mode）升上来按默认值补 ——
+  {
+    const ctx = await browser.newContext({ viewport: MAIN, deviceScaleFactor: 1 });
+    const main = await ctx.newPage();
+    const legacy = prefsWith({}, { mockSpeed: 4 });
+    delete legacy.overlay.hotkeyModes;
+    await main.addInitScript((p) => {
+      if (sessionStorage.getItem("otm.seeded")) return;
+      localStorage.setItem("otm.prefs", JSON.stringify(p));
+      sessionStorage.setItem("otm.seeded", "1");
+    }, legacy);
+    await main.route("**/mock-events.jsonl", (route) =>
+      route.fulfill({ status: 200, contentType: "application/jsonl", body: jsonl(raidEvents()) }),
+    );
+    await main.goto(`${BASE}/`, { waitUntil: "domcontentloaded", timeout: 60000 });
+    await main.waitForSelector(".status", { timeout: 60000 });
+    await main.locator(".tools .ib[title=\"设置\"]").click();
+    await main.locator(".tabs .tab", { hasText: "热键" }).click();
+    await main.waitForSelector(".sheet", { timeout: 20000 });
+    const rows = await main.evaluate(() =>
+      [...document.querySelectorAll(".sheet .row")].map((n) => ({
+        text: n.textContent ?? "",
+        mode: (n.querySelector('.hold [aria-checked="true"]')?.textContent ?? "").trim(),
+      })),
+    );
+    const mode = (head) => rows.find((r) => r.text.startsWith(head))?.mode;
+    record(
+      "旧数据按默认值补 mode",
+      mode("展开") === "按住" && mode("显示 / 隐藏") === "切换" && mode("详情卡片") === "切换",
+      JSON.stringify(rows.map((r) => [r.text.slice(0, 5), r.mode])),
+    );
+    const migrated = await main.evaluate(() => JSON.parse(localStorage.getItem("otm.prefs") ?? "{}"));
+    record(
+      "迁移后存进去的是新版本和五个 mode",
+      migrated.v === 6 && JSON.stringify(Object.keys(migrated?.overlay?.hotkeyModes ?? {}).sort()) === JSON.stringify(["adjust", "detail", "expand", "preset", "show"]),
+      `v=${migrated.v} modes=${JSON.stringify(migrated?.overlay?.hotkeyModes)}`,
+    );
     await ctx.close();
   }
 } catch (e) {

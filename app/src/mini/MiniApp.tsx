@@ -11,15 +11,17 @@ import { layerName } from "../data/annotations";
 import { layerOfPoint } from "../data/floors";
 import { useSeason } from "../data/season/store";
 import { withSeason } from "../data/season/annotations";
-import { effectiveFilters, prefsStore, usePrefs } from "../prefs";
+import { effectiveFilters, hotkeyMode, prefsStore, usePrefs } from "../prefs";
 import { useAppState } from "../state";
 import { markerRotation } from "../map/crs";
 import { filterAnnotations, useAnnotations, useData, useMapResolution } from "../map/useMapData";
 import { mmss } from "../util";
 import { inTauri, listenOverlay, logToShell, overlayInvoke, useWindowSize, type OverlayWindowState } from "../overlay/bridge";
-import { IconCamera } from "../ui/icons";
+import { Camera } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { MiniCard } from "./MiniCard";
 import { MiniMap } from "./MiniMap";
+import { FAST_FADE } from "../lib/motion";
 
 /** 空框这件事只往日志里写一次（它会一直重画）。 */
 let emptyLogged = false;
@@ -106,14 +108,14 @@ function useHeartbeat(lastPosAt: { current: number }) {
 }
 
 /** 外壳转过来的热键：预设轮换、详情卡片。窗口那几个（显示、展开、调整）外壳自己做了。 */
-function useOverlayHotkeys(on: (action: string) => void) {
+function useOverlayHotkeys(on: (action: string, pressed: boolean) => void) {
   // 回调每次渲染都是新的，用 ref 兜住，事件监听只挂一次
   const latest = useRef(on);
   latest.current = on;
   useEffect(
     () =>
       listenOverlay<{ action: string; pressed: boolean }>("otm-hotkey", (e) => {
-        if (e?.pressed) latest.current(e.action);
+        if (e) latest.current(e.action, !!e.pressed);
       }),
     [],
   );
@@ -254,10 +256,16 @@ export function MiniApp() {
     prefsStore.update((old) => ({ ...old, activePresetId: next.id, overrides: {}, subOverrides: {} }));
   };
 
-  useOverlayHotkeys((action) => {
-    if (action === "preset") cyclePreset();
-    else if (action === "detail") {
-      const next = !detailOpen;
+  useOverlayHotkeys((action, pressed) => {
+    if (action === "preset") {
+      if (pressed) cyclePreset();
+      return;
+    }
+    if (action === "detail") {
+      // 按住：按下开、松开关；切换：按一下翻一次（松开那一下外壳已经滤掉了）
+      const hold = hotkeyMode(prefs.overlay, "detail") === "hold";
+      if (!hold && !pressed) return;
+      const next = hold ? pressed : !detailOpen;
       // 实机上按键收到了、窗口也说自己显示成功了，可屏幕上什么都没有；这行能对上界面的视角
       logToShell(
         `热键 detail：卡片${next ? "开" : "关"}，卡片高 ${cardH.current > 0 ? cardH.current : "还没量过"}，对局${inRaid ? "里" : "外"}`,
@@ -288,7 +296,7 @@ export function MiniApp() {
           style={{ "--mini-opacity": ov.opacity } as CSSProperties}
         >
           <div className="mini-center">
-            <IconCamera size={expanded ? 56 : 40} />
+            <Camera size={expanded ? 52 : 36} strokeWidth={1.6} />
           </div>
           {win?.adjust ? <div className="mini-drag" data-tauri-drag-region /> : null}
         </div>
@@ -328,12 +336,12 @@ export function MiniApp() {
         {preset ? <div className="mini-tag br">{preset.name}</div> : null}
         {waitingShot ? (
           <div className="mini-center">
-            <IconCamera size={expanded ? 56 : 40} />
+            <Camera size={expanded ? 52 : 36} strokeWidth={1.6} />
           </div>
         ) : null}
         {stale && ageSeconds !== null ? (
           <div className="mini-stale">
-            <IconCamera size={16} />
+            <Camera size={14} strokeWidth={2} />
             {mmss(ageSeconds)}
           </div>
         ) : null}
@@ -341,11 +349,21 @@ export function MiniApp() {
         {win?.adjust ? <div className="mini-drag" data-tauri-drag-region /> : null}
       </div>
       {/* 展开时窗口是整张大地图，卡片先收起来，松开以后还在 */}
-      {!expanded && detailOpen && nearest ? (
-        <div ref={cardRef}>
-          <MiniCard item={nearest} meta={meta} pack={season.pack} layer={layer} />
-        </div>
-      ) : null}
+      <AnimatePresence>
+        {!expanded && detailOpen && nearest ? (
+          <motion.div
+            key="mini-card-wrap"
+            ref={cardRef}
+            initial={{ opacity: 0, scale: 0.985 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.985 }}
+            transition={FAST_FADE}
+            style={{ transformOrigin: "top center" }}
+          >
+            <MiniCard item={nearest} meta={meta} pack={season.pack} layer={layer} />
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   );
 }

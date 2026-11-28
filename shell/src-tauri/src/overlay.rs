@@ -4,7 +4,11 @@
 //! 窗口本身的事放在外壳这边：置顶、透明、无边框、不在任务栏、不抢焦点、默认鼠标穿透，
 //! 以及需要在游戏外面按的全局热键；界面只通过这里的命令改窗口。
 //!
-//! 位置和大小记在配置目录的 `overlay.json`，下次打开还在原地。
+//! 位置和大小记在配置目录的 `overlay.json`，下次打开还在原地。多屏时默认跟着游戏所在的那块屏
+//! （见 `screen.rs`）：小地图在那块屏上、展开也在这块屏中间，不然游戏在主屏、小地图在副屏，
+//! 按了热键什么也看不见。
+//!
+//! 热键是 Raw Input 被动监听（见 `hotkey.rs`）：只旁听、不占键，按下和松开分得清。
 //!
 //! 红线：全局热键只收按键，不往游戏里发键；窗口只是画在地图上，不碰游戏进程。
 
@@ -14,14 +18,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::{hotkey, log, screen, win};
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-
-use crate::{log, win};
 
 /// 叠加层窗口的 label，`app/src/overlay/bridge.ts` 里也认这个名字。
 pub const MINI: &str = "mini";
@@ -64,8 +66,11 @@ const EXPAND_MAX: (f64, f64) = (1320.0, 825.0);
 /// 拖动时写配置文件的最小间隔，别每帧都写。
 const SAVE_EVERY: Duration = Duration::from_millis(500);
 
-/// 窗口的位置和大小（逻辑像素，跟界面里的 CSS 像素一致）。
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+/// 窗口的位置和大小（逻辑像素，跟界面里的 CSS 像素一致），**相对于它所在那块屏的左上角**。
+///
+/// 多屏缩放不一样时，绝对坐标和逻辑坐标对不上（副屏 1.5 倍时逻辑 1707 就是物理 2560），
+/// 按屏算就永远对得上；也就记住了"在屏幕里的哪个位置"。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Bounds {
     pub x: f64,
     pub y: f64,
@@ -73,10 +78,23 @@ pub struct Bounds {
     pub h: f64,
 }
 
-/// 展开前的样子：从哪来、原来是不是藏在屏幕外。
-#[derive(Clone, Copy)]
+/// `overlay.json` 里存的东西：哪块屏上的哪个位置。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Saved {
+    /// 那块屏的名字；旧文件里没有这一项，按主屏算。
+    #[serde(default)]
+    screen: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+/// 展开前的样子：从哪来、在哪块屏上、原来是不是藏着的。
+#[derive(Clone)]
 struct ExpandedFrom {
     bounds: Bounds,
+    screen: String,
     visible: bool,
 }
 
@@ -97,28 +115,19 @@ pub struct OverlayState {
     pub h: f64,
 }
 
-/// 界面交来的一条热键。
-#[derive(Deserialize)]
-pub struct Binding {
-    pub action: String,
-    pub accelerator: String,
-}
-
-/// 一条热键的注册结果：注册不上（被别的程序占了）就在设置里标红。
-#[derive(Serialize, Clone)]
-pub struct HotkeyStatus {
-    pub action: String,
-    pub accelerator: String,
-    pub ok: bool,
-    pub error: Option<String>,
-}
+/// 设置里「屏幕」的默认值：跟着游戏所在的那块屏走。
+pub const SCREEN_FOLLOW: &str = "game";
 
 /// 叠加层自己记着的东西。
 pub struct Overlay {
     /// 配置文件的路径。
     path: PathBuf,
-    /// 没展开、没开详情卡片时的位置和大小。
+    /// 没展开、没开详情卡片时的位置和大小，以及它在哪块屏上。
     bounds: Mutex<Option<Bounds>>,
+    /// 位置是哪块屏上的（`screen::Screen::name`）。
+    screen_name: Mutex<String>,
+    /// 设置里选的屏：`SCREEN_FOLLOW` 跟着游戏，否则是某块屏的名字。
+    screen_pref: Mutex<String>,
     /// 展开前的那一份；`Some` 表示正展开着。
     expanded_from: Mutex<Option<ExpandedFrom>>,
     adjust: AtomicBool,
@@ -132,13 +141,27 @@ pub struct Overlay {
 
 impl Overlay {
     pub fn new(path: PathBuf) -> Self {
-        let bounds = fs::read_to_string(&path)
+        let saved = fs::read_to_string(&path)
             .ok()
-            .and_then(|text| serde_json::from_str::<Bounds>(&text).ok())
+            .and_then(|text| serde_json::from_str::<Saved>(&text).ok())
             .filter(|b| b.w >= MIN_SIZE * 0.5 && b.h >= MIN_SIZE * 0.5);
+        let (bounds, name) = match saved {
+            Some(s) => (
+                Some(Bounds {
+                    x: s.x,
+                    y: s.y,
+                    w: s.w,
+                    h: s.h,
+                }),
+                s.screen,
+            ),
+            None => (None, String::new()),
+        };
         Self {
             path,
             bounds: Mutex::new(bounds),
+            screen_name: Mutex::new(name),
+            screen_pref: Mutex::new(SCREEN_FOLLOW.into()),
             expanded_from: Mutex::new(None),
             adjust: AtomicBool::new(false),
             detail: AtomicBool::new(false),
@@ -151,6 +174,33 @@ impl Overlay {
         self.bounds.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn lock_screen_name(&self) -> std::sync::MutexGuard<'_, String> {
+        self.screen_name.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn lock_screen_pref(&self) -> std::sync::MutexGuard<'_, String> {
+        self.screen_pref.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 位置记在哪块屏上（旧文件是空串）。
+    fn screen_name(&self) -> String {
+        self.lock_screen_name().clone()
+    }
+
+    /// 设置里选的屏。
+    fn screen_pref(&self) -> String {
+        self.lock_screen_pref().clone()
+    }
+
+    fn set_screen_pref(&self, name: &str) {
+        *self.lock_screen_pref() = name.to_string();
+    }
+
+    /// 跟着游戏走吗。
+    fn follow_game(&self) -> bool {
+        self.screen_pref() == SCREEN_FOLLOW
+    }
+
     fn lock_expanded(&self) -> std::sync::MutexGuard<'_, Option<ExpandedFrom>> {
         self.expanded_from.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -159,8 +209,9 @@ impl Overlay {
         self.lock_bounds().unwrap_or(fallback)
     }
 
-    fn remember(&self, b: Bounds) {
+    fn remember(&self, b: Bounds, screen: &str) {
         *self.lock_bounds() = Some(b);
+        *self.lock_screen_name() = screen.to_string();
     }
 
     fn expanded(&self) -> bool {
@@ -204,10 +255,17 @@ impl Overlay {
         }
         *at = Some(Instant::now());
         let Some(b) = *self.lock_bounds() else { return };
+        let saved = Saved {
+            screen: self.screen_name(),
+            x: b.x,
+            y: b.y,
+            w: b.w,
+            h: b.h,
+        };
         if let Some(dir) = self.path.parent() {
             let _ = fs::create_dir_all(dir);
         }
-        if let Ok(text) = serde_json::to_string(&b) {
+        if let Ok(text) = serde_json::to_string(&saved) {
             let _ = fs::write(&self.path, text);
         }
     }
@@ -271,18 +329,21 @@ fn set_adjust(app: &AppHandle, on: bool) {
     restyle(app, !on);
     if on {
         ensure_shown(app, "调整模式显示");
-    } else if let Some(b) = bounds_of(&win, overlay.wants_card().then(|| overlay.card_h())) {
+    } else if let Some((b, s)) = bounds_of(&win, overlay.wants_card().then(|| overlay.card_h())) {
         // 拖动改过的位置大小从这里起算。拖出来的窗口不一定是正方形，
         // 边长按宽度算、高度跟着边长（小地图是方的，多出来的空会让它缩在一边）
         let size = clamp_size(b.w);
-        overlay.remember(Bounds {
-            w: size,
-            h: size,
-            ..b
-        });
+        overlay.remember(
+            Bounds {
+                w: size,
+                h: size,
+                ..b
+            },
+            &s.name,
+        );
         if !overlay.expanded() {
             let h = size + overlay.card_area();
-            ensure_size(app, size, h, "调整模式退出");
+            ensure_size_on(app, &s, size, h, "调整模式退出");
         }
         overlay.persist(true);
     }
@@ -324,16 +385,19 @@ pub async fn overlay_set_detail(open: bool, height: Option<f64>, app: AppHandle)
         emit_state(&app);
         return;
     };
-    let Some((w, h)) = size_of(&win) else { return };
-    let base = h - if was { CARD_GAP + old_card } else { 0.0 };
-    let want = base
+    // 现在的高度（把卡片那段去掉）→ 想要的高度；位置还在同一块屏上
+    let Some((b, s)) = bounds_of(&win, was.then_some(old_card)) else {
+        return;
+    };
+    let now = b.h + if was { CARD_GAP + old_card } else { 0.0 };
+    let want = b.h
         + if open {
             CARD_GAP + overlay.card_h()
         } else {
             0.0
         };
-    if (want - h).abs() > 0.5 {
-        ensure_size(&app, w, want, "详情卡片");
+    if (want - now).abs() > 0.5 {
+        ensure_size_on(&app, &s, b.w, want, "详情卡片");
     }
     log_rect(
         &app,
@@ -362,8 +426,10 @@ pub async fn overlay_set_size(size: f64, app: AppHandle) {
         return;
     }
     if app.get_webview_window(MINI).is_some() {
+        let target = current_screen(&overlay);
+        let b = overlay.current(default_bounds(&target));
         let h = s + overlay.card_area();
-        ensure_size(&app, s, h, "设置里的边长");
+        ensure_place_on(&app, &target, Bounds { w: s, h, ..b }, "设置里的边长");
         emit_state(&app);
     }
 }
@@ -373,43 +439,42 @@ pub fn overlay_state(app: AppHandle) -> OverlayState {
     snapshot(&app)
 }
 
-/// 重新注册全部全局热键。返回每一条的结果，注册不上的在设置里标红。
+/// 重新绑定全部全局热键。返回每一条的结果：认不出的那个键在设置里标红。
+///
+/// 只更新绑定表，不占键：监听线程从启动起就在收按键（`hotkey.rs`）。
 #[tauri::command]
-pub async fn overlay_set_hotkeys(bindings: Vec<Binding>, app: AppHandle) -> Vec<HotkeyStatus> {
+pub async fn overlay_set_hotkeys(bindings: Vec<hotkey::Binding>) -> Vec<hotkey::Status> {
     log::info(format!("热键：界面交了 {} 条", bindings.len()));
-    let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
-    let mut out = Vec::new();
-    for b in bindings {
-        let accelerator = b.accelerator.trim().to_string();
-        if accelerator.is_empty() {
-            continue;
-        }
-        let action = b.action.clone();
-        let result = gs.on_shortcut(accelerator.as_str(), move |app, _shortcut, event| {
-            handle_hotkey(app, &action, event.state);
-        });
-        out.push(match result {
-            Ok(()) => HotkeyStatus {
-                action: b.action,
-                accelerator,
-                ok: true,
-                error: None,
-            },
-            Err(e) => {
-                log::warn(format!("热键 {}={} 注册不上：{e}", b.action, accelerator));
-                HotkeyStatus {
-                    action: b.action,
-                    accelerator,
-                    ok: false,
-                    error: Some(e.to_string()),
-                }
-            }
-        });
+    hotkey::apply(bindings)
+}
+
+/// 设置里选的屏：`game` 跟着游戏，否则是某块屏的名字。换了目标就把窗口挪过去。
+#[tauri::command]
+pub async fn overlay_set_screen(screen: String, app: AppHandle) {
+    let overlay = app.state::<Overlay>();
+    if overlay.screen_pref() == screen {
+        return;
     }
-    let ok = out.iter().filter(|s| s.ok).count();
-    log::info(format!("热键 {}/{} 条注册上了", ok, out.len()));
-    out
+    log::info(format!(
+        "屏幕：设置改成 {}",
+        if screen == SCREEN_FOLLOW {
+            "跟随游戏".into()
+        } else {
+            screen.clone()
+        }
+    ));
+    overlay.set_screen_pref(&screen);
+    let target = target_screen(&app);
+    move_to_screen(&app, &target, "按设置换屏");
+}
+
+/// 设置里「屏幕」的选项：列出显示器。
+#[tauri::command]
+pub fn overlay_screens() -> Vec<screen::ScreenInfo> {
+    screen::screens()
+        .iter()
+        .map(screen::ScreenInfo::from)
+        .collect()
 }
 
 /// 页面画完时调一次（见 `main.rs` 的 `on_page_load`）：mini 要确保真的在屏幕上。
@@ -476,8 +541,8 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     let Some(win) = app.get_webview_window(MINI) else {
         return;
     };
-    if let Some(b) = bounds_of(&win, overlay.wants_card().then(|| overlay.card_h())) {
-        overlay.remember(b);
+    if let Some((b, s)) = bounds_of(&win, overlay.wants_card().then(|| overlay.card_h())) {
+        overlay.remember(b, &s.name);
         overlay.persist(false);
     }
 }
@@ -486,8 +551,8 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 pub fn persist_on_exit(app: &AppHandle) {
     let overlay = app.state::<Overlay>();
     if let Some(win) = app.get_webview_window(MINI) {
-        if let Some(b) = bounds_of(&win, overlay.wants_card().then(|| overlay.card_h())) {
-            overlay.remember(b);
+        if let Some((b, s)) = bounds_of(&win, overlay.wants_card().then(|| overlay.card_h())) {
+            overlay.remember(b, &s.name);
         }
     }
     overlay.persist(true);
@@ -499,13 +564,13 @@ fn set_enabled(app: &AppHandle, enabled: bool) -> tauri::Result<()> {
     let overlay = app.state::<Overlay>();
     if !enabled {
         if let Some(win) = app.get_webview_window(MINI) {
-            if let Some(b) = bounds_of(&win, overlay.wants_card().then(|| overlay.card_h())) {
-                overlay.remember(b);
+            if let Some((b, s)) = bounds_of(&win, overlay.wants_card().then(|| overlay.card_h())) {
+                overlay.remember(b, &s.name);
             }
             overlay.persist(true);
             let _ = win.close();
         }
-        let _ = app.global_shortcut().unregister_all();
+        hotkey::clear();
         *overlay.lock_expanded() = None;
         overlay.adjust.store(false, Ordering::Relaxed);
         overlay.detail.store(false, Ordering::Relaxed);
@@ -523,9 +588,21 @@ fn set_enabled(app: &AppHandle, enabled: bool) -> tauri::Result<()> {
 
 fn create(app: &AppHandle) -> tauri::Result<()> {
     let overlay = app.state::<Overlay>();
-    let b = overlay.current(default_bounds(app));
+    let target = target_screen_logged(app, "建 mini 窗口");
+    // 记着的位置在别的屏上：按相对位置搬过来（两块屏尺寸可能不一样）
+    let b = match screen::by_name(&overlay.screen_name()) {
+        Some(old) if old.name != target.name => {
+            let moved = fit_to_screen(overlay.current(default_bounds(&target)), &old, &target);
+            log::info(format!(
+                "上次的位置在 {} 上，按相对位置搬到 {}：{:.0}×{:.0} @({:.0},{:.0})",
+                old.name, target.name, moved.w, moved.h, moved.x, moved.y
+            ));
+            moved
+        }
+        _ => overlay.current(default_bounds(&target)),
+    };
     log::info(format!(
-        "建 mini 窗口：{:.0}×{:.0} @ ({:.0},{:.0})",
+        "建 mini 窗口：{:.0}×{:.0} @ ({:.0},{:.0})（屏内逻辑像素）",
         b.w, b.h, b.x, b.y
     ));
     // 不靠 URL 区分窗口：mini 也加载 index.html，前端按窗口 label 认自己。
@@ -533,7 +610,6 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
     WebviewWindowBuilder::new(app, MINI, WebviewUrl::App("index.html".into()))
         .title("otm")
         .inner_size(b.w, b.h)
-        .position(b.x, b.y)
         .transparent(true)
         .decorations(false)
         .always_on_top(true)
@@ -568,8 +644,10 @@ fn create(app: &AppHandle) -> tauri::Result<()> {
         }
     });
     // 建好就落一份 overlay.json：这个文件在不在，也成了"窗口建出来没有"的证据
-    overlay.remember(b);
+    overlay.remember(b, &target.name);
     overlay.persist(true);
+    // 位置按目标屏的物理像素摆：建窗时给的是逻辑坐标，跨屏缩放不一样时对不上
+    ensure_place_on(app, &target, b, "建窗");
     // 先让 Tauri 自己设一遍并读回，没生效才直设（见 restyle / ensure_shown）
     restyle(app, true);
     ensure_shown(app, "建窗");
@@ -634,15 +712,18 @@ fn ensure_shown(app: &AppHandle, why: &str) {
     log::info(win::force_show(&window));
 }
 
-/// 挪位置、改大小：先 Tauri 的 `set_position`/`set_size`，读回矩形对不上才直设。
-fn ensure_place(app: &AppHandle, x: f64, y: f64, w: f64, h: f64, why: &str) {
+/// 挪位置、改大小（**物理像素**）：先 Tauri 的 `set_position`/`set_size`，读回矩形对不上才直设。
+///
+/// 一律用物理像素：两条屏的缩放不一样时，逻辑坐标在屏幕之间对不上，
+/// 而 `PhysicalPosition` 就是 `SetWindowPos` 要的那两个数，没有换算歧义。
+fn ensure_place(app: &AppHandle, x: i32, y: i32, w: i32, h: i32, why: &str) {
     let Some(win) = app.get_webview_window(MINI) else {
         return;
     };
-    if let Err(e) = win.set_position(LogicalPosition::new(x, y)) {
+    if let Err(e) = win.set_position(PhysicalPosition::new(x, y)) {
         log::warn(format!("{why}：set_position 报错 {e}"));
     }
-    if let Err(e) = win.set_size(LogicalSize::new(w, h)) {
+    if let Err(e) = win.set_size(PhysicalSize::new(w, h)) {
         log::warn(format!("{why}：set_size 报错 {e}"));
     }
     let Some(window) = shell_window(app) else {
@@ -657,12 +738,12 @@ fn ensure_place(app: &AppHandle, x: f64, y: f64, w: f64, h: f64, why: &str) {
     log::info(win::place(&window, x, y, w, h));
 }
 
-/// 只改大小，同样先 Tauri 再读回。
-fn ensure_size(app: &AppHandle, w: f64, h: f64, why: &str) {
+/// 只改大小（**物理像素**），同样先 Tauri 再读回。
+fn ensure_size(app: &AppHandle, w: i32, h: i32, why: &str) {
     let Some(win) = app.get_webview_window(MINI) else {
         return;
     };
-    if let Err(e) = win.set_size(LogicalSize::new(w, h)) {
+    if let Err(e) = win.set_size(PhysicalSize::new(w, h)) {
         log::warn(format!("{why}：set_size 报错 {e}"));
     }
     let Some(window) = shell_window(app) else {
@@ -674,6 +755,36 @@ fn ensure_size(app: &AppHandle, w: f64, h: f64, why: &str) {
     }
     log::warn(format!("{why}：Tauri 的 set_size 没生效，已改用直设"));
     log::info(win::size(&window, w, h));
+}
+
+/// 屏内逻辑矩形 → 物理像素矩形。
+fn to_physical(s: &screen::Screen, b: Bounds) -> (i32, i32, i32, i32) {
+    (
+        s.x + (b.x * s.scale).round() as i32,
+        s.y + (b.y * s.scale).round() as i32,
+        (b.w * s.scale).round() as i32,
+        (b.h * s.scale).round() as i32,
+    )
+}
+
+/// 把窗口摆到某块屏上的某个位置（逻辑坐标按那块屏的缩放换）。
+fn ensure_place_on(app: &AppHandle, s: &screen::Screen, b: Bounds, why: &str) {
+    let (x, y, w, h) = to_physical(s, b);
+    log::info(format!(
+        "{why}：{} 上 {:.0},{:.0} {:.0}×{:.0}（物理 {x},{y} {w}×{h}）",
+        s.name, b.x, b.y, b.w, b.h
+    ));
+    ensure_place(app, x, y, w, h, why);
+}
+
+/// 只改大小（逻辑尺寸，按那块屏的缩放换）。
+fn ensure_size_on(app: &AppHandle, s: &screen::Screen, w: f64, h: f64, why: &str) {
+    ensure_size(
+        app,
+        (w * s.scale).round() as i32,
+        (h * s.scale).round() as i32,
+        why,
+    );
 }
 
 /// 让窗口真的藏起来，同样先 Tauri 再读回。
@@ -720,6 +831,26 @@ fn toggle_visible(app: &AppHandle) {
     emit_state(app);
 }
 
+/// 直接露出来 / 藏起来（"按住显示"用：按下露、松开藏）。
+fn set_visible(app: &AppHandle, show: bool, why: &str) {
+    let Some(win) = app.get_webview_window(MINI) else {
+        log::warn(format!("{why}：mini 窗口不在"));
+        return;
+    };
+    if win.is_visible().unwrap_or(false) == show {
+        return;
+    }
+    log::info(format!("{why}：{}", if show { "露" } else { "藏" }));
+    if show {
+        ensure_shown(app, why);
+    } else {
+        ensure_hidden(app, why);
+    }
+    let adjust = app.state::<Overlay>().adjust.load(Ordering::Relaxed);
+    restyle(app, !adjust);
+    emit_state(app);
+}
+
 fn expand(app: &AppHandle) {
     let overlay = app.state::<Overlay>();
     let Some(win) = app.get_webview_window(MINI) else {
@@ -729,20 +860,35 @@ fn expand(app: &AppHandle) {
         return;
     }
     log::info("按住展开");
-    let from = bounds_of(&win, overlay.wants_card().then(|| overlay.card_h()))
-        .unwrap_or_else(|| overlay.current(default_bounds(app)));
+    // 大图展开在**游戏所在那块屏**的中间：游戏在主屏、小地图在副屏时，
+    // 按住了却看不见，是 2026-11-27 实机日志里那件事
+    let target = target_screen_logged(app, "按住展开");
+    let (from, from_screen) = match bounds_of(&win, overlay.wants_card().then(|| overlay.card_h()))
+    {
+        Some((b, s)) => (b, s.name),
+        None => (
+            overlay.current(default_bounds(&target)),
+            target.name.clone(),
+        ),
+    };
     // 原来藏着的话，松开以后还得藏回去
     let visible = win.is_visible().unwrap_or(true);
     *overlay.lock_expanded() = Some(ExpandedFrom {
         bounds: from,
+        screen: from_screen,
         visible,
     });
 
-    let (mx, my, mw, mh) = monitor_area(&win);
-    let w = (mw * EXPAND_RATIO).min(EXPAND_MAX.0).max(MIN_SIZE);
-    let h = (w * EXPAND_MAX.1 / EXPAND_MAX.0).min(mh * EXPAND_RATIO);
-    let (x, y) = (mx + (mw - w) / 2.0, my + (mh - h) / 2.0);
-    ensure_place(app, x, y, w, h, "按住展开");
+    let (sw, sh) = target.logical();
+    let w = (sw * EXPAND_RATIO).min(EXPAND_MAX.0).max(MIN_SIZE);
+    let h = (w * EXPAND_MAX.1 / EXPAND_MAX.0).min(sh * EXPAND_RATIO);
+    let b = Bounds {
+        x: (sw - w) / 2.0,
+        y: (sh - h) / 2.0,
+        w,
+        h,
+    };
+    ensure_place_on(app, &target, b, "按住展开");
     ensure_shown(app, "按住展开");
     log_rect(app, "按住展开之后");
     emit_state(app);
@@ -764,15 +910,10 @@ fn collapse(app: &AppHandle) {
         }
     ));
     if app.get_webview_window(MINI).is_some() {
+        // 收回到原来那块屏上的原位置（两块屏尺寸不同也不跑偏）
+        let back = screen::by_name(&from.screen).unwrap_or_else(|| target_screen(app));
         let h = from.bounds.h + overlay.card_area();
-        ensure_place(
-            app,
-            from.bounds.x,
-            from.bounds.y,
-            from.bounds.w,
-            h,
-            "松开收回",
-        );
+        ensure_place_on(app, &back, Bounds { h, ..from.bounds }, "松开收回");
         if !from.visible {
             ensure_hidden(app, "松开收回");
         }
@@ -782,12 +923,17 @@ fn collapse(app: &AppHandle) {
 }
 
 /// 热键按下、松开时该做什么。窗口的事直接做，界面的事交给界面（预设轮换、详情卡片）。
-fn handle_hotkey(app: &AppHandle, action: &str, state: ShortcutState) {
-    let pressed = matches!(state, ShortcutState::Pressed);
-    // 每次按键都留一行：热键到底有没有触发，看这里
+/// 热键收到一个动作（`hotkey::start` 接的就是这里）。
+pub fn on_hotkey(app: &AppHandle, action: &str, pressed: bool) {
+    // 每次按键都留一行：热键到底有没有触发、按的是按住还是切换，看这里
     log::info(format!(
-        "热键 {action} {}",
-        if pressed { "按下" } else { "松开" }
+        "热键 {action} {}（{}）",
+        if pressed { "按下" } else { "松开" },
+        if hotkey::is_hold(action) {
+            "按住"
+        } else {
+            "切换"
+        }
     ));
     // 动窗口的活放进异步运行时跑（跟 async 命令同一条路），不占热键那条线程。
     // 这里没有任何一条热键会建窗口：窗口只在设置里打开叠加层时建。
@@ -796,22 +942,35 @@ fn handle_hotkey(app: &AppHandle, action: &str, state: ShortcutState) {
     tauri::async_runtime::spawn(async move {
         match action.as_str() {
             "show" => {
-                if pressed {
+                // 按住：按下露出来、松开藏回去；切换：按一下翻一次
+                if hotkey::is_hold("show") {
+                    set_visible(&app, pressed, "按住显示");
+                } else if pressed {
                     toggle_visible(&app);
                 }
             }
             "expand" => {
+                // 按住：按下展开、松开收回；切换：按一下展开，再按一下收回
                 if pressed {
-                    expand(&app);
+                    if app.state::<Overlay>().expanded() {
+                        collapse(&app);
+                    } else {
+                        expand(&app);
+                    }
                 } else {
                     collapse(&app);
                 }
             }
             "adjust" => {
-                if pressed {
-                    let on = !app.state::<Overlay>().adjust.load(Ordering::Relaxed);
-                    set_adjust(&app, on);
-                }
+                // 按住：按下进调整模式、松开退出；切换：按一下进、再按一下出
+                let on = if hotkey::is_hold("adjust") {
+                    pressed
+                } else if pressed {
+                    !app.state::<Overlay>().adjust.load(Ordering::Relaxed)
+                } else {
+                    return;
+                };
+                set_adjust(&app, on);
             }
             other => {
                 let payload = serde_json::json!({ "action": other, "pressed": pressed });
@@ -854,63 +1013,180 @@ fn emit_state(app: &AppHandle) {
     let _ = app.emit(OVERLAY_EVENT, snapshot(app));
 }
 
-/// 窗口现在的位置和大小；窗口长着详情卡片就把卡片那一段去掉（`card` 是卡片高度）。
-fn bounds_of(win: &WebviewWindow, card: Option<f64>) -> Option<Bounds> {
-    let pos = win.outer_position().ok()?;
-    let (w, h) = size_of(win)?;
-    let scale = win.scale_factor().ok()?;
+/// 窗口现在的位置和大小（**相对它所在那块屏**），以及它在哪块屏上。
+/// 窗口长着详情卡片就把卡片那一段去掉（`card` 是卡片高度）。
+fn bounds_of(win: &WebviewWindow, card: Option<f64>) -> Option<(Bounds, screen::Screen)> {
+    let (l, t, r, b) = window_rect(win)?;
+    // 按窗口中心认屏：窗口跨在两块屏之间时也算"主要在那一块"
+    let s = screen::of_point((l + r) / 2, (t + b) / 2)
+        .or_else(|| screen::of_window(&win.as_ref().window()))
+        .or_else(screen::primary)
+        .unwrap_or_else(screen::fallback);
+    let scale = s.scale;
     let base = match card {
-        Some(card) => (h - CARD_GAP - card).max(1.0),
-        None => h,
+        Some(card) => ((b - t) as f64 / scale - CARD_GAP - card).max(1.0),
+        None => (b - t) as f64 / scale,
     };
-    Some(Bounds {
-        x: pos.x as f64 / scale,
-        y: pos.y as f64 / scale,
+    Some((
+        Bounds {
+            x: (l - s.x) as f64 / scale,
+            y: (t - s.y) as f64 / scale,
+            w: (r - l) as f64 / scale,
+            h: base,
+        },
+        s,
+    ))
+}
+
+/// 窗口矩形（物理像素）。Windows 上直接读 HWND，别的系统退回 Tauri 的读数。
+fn window_rect(win: &WebviewWindow) -> Option<(i32, i32, i32, i32)> {
+    if let Some(r) = win::rect(&win.as_ref().window()) {
+        return Some(r);
+    }
+    let pos = win.outer_position().ok()?;
+    let size = win.outer_size().ok()?;
+    Some((
+        pos.x,
+        pos.y,
+        pos.x + size.width as i32,
+        pos.y + size.height as i32,
+    ))
+}
+
+/// 两块屏之间搬位置：按"在屏幕里的相对位置"搬，尺寸不同的屏上也不会跑出边界。
+///
+/// 比如主屏 1920×1080 上贴右上角（x = 1920-320-28）的小地图，搬到 1280×720 的屏上
+/// 还是贴右上角，而不是停在 1572 那儿飘到屏幕外。
+fn fit_to_screen(b: Bounds, from: &screen::Screen, to: &screen::Screen) -> Bounds {
+    let (fw, fh) = from.logical();
+    let (tw, th) = to.logical();
+    let w = b.w.min(tw);
+    let h = b.h.min(th);
+    let u: f64 = if fw > w { b.x / (fw - w) } else { 0.0 };
+    let v: f64 = if fh > h { b.y / (fh - h) } else { 0.0 };
+    Bounds {
+        x: (u.clamp(0.0, 1.0) * (tw - w).max(0.0)).round(),
+        y: (v.clamp(0.0, 1.0) * (th - h).max(0.0)).round(),
         w,
-        h: base,
-    })
-}
-
-/// 窗口的逻辑宽高。
-fn size_of(win: &WebviewWindow) -> Option<(f64, f64)> {
-    let size = win.inner_size().ok()?;
-    let scale = win.scale_factor().ok()?;
-    Some((size.width as f64 / scale, size.height as f64 / scale))
-}
-
-/// 窗口所在显示器的可用区域（逻辑像素、左上角坐标）。拿不到就按 1920×1080 算。
-fn monitor_area(win: &WebviewWindow) -> (f64, f64, f64, f64) {
-    let monitor = win.current_monitor().ok().flatten();
-    match monitor {
-        Some(m) => {
-            let scale = m.scale_factor();
-            let size = m.size();
-            let pos = m.position();
-            let scale = if scale > 0.0 { scale } else { 1.0 };
-            (
-                pos.x as f64 / scale,
-                pos.y as f64 / scale,
-                size.width as f64 / scale,
-                size.height as f64 / scale,
-            )
-        }
-        None => (0.0, 0.0, 1920.0, 1080.0),
+        h,
     }
 }
 
-/// 第一次打开时：屏幕右上角，留一点边。
-fn default_bounds(app: &AppHandle) -> Bounds {
-    let (sw, sh) = app
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .map(|m| {
-            let scale = m.scale_factor();
-            let size = m.size();
-            let scale = if scale > 0.0 { scale } else { 1.0 };
-            (size.width as f64 / scale, size.height as f64 / scale)
+/// 设置里选的那块屏（不写日志：跟屏线程每两秒就会问一次）。
+fn target_screen(app: &AppHandle) -> screen::Screen {
+    let overlay = app.state::<Overlay>();
+    let pref = overlay.screen_pref();
+    let picked = if pref == SCREEN_FOLLOW {
+        screen::of_game().map(|(s, _)| s)
+    } else {
+        screen::by_name(&pref)
+    };
+    picked
+        .or_else(screen::primary)
+        .unwrap_or_else(screen::fallback)
+}
+
+/// 同上，但把结论写进日志：游戏在哪块屏、用的是哪块。
+fn target_screen_logged(app: &AppHandle, why: &str) -> screen::Screen {
+    let overlay = app.state::<Overlay>();
+    let pref = overlay.screen_pref();
+    let picked = if pref == SCREEN_FOLLOW {
+        match screen::of_game() {
+            Some((s, how)) => {
+                log::info(format!(
+                    "{why}：屏幕跟随游戏，游戏在 {}（{how}）",
+                    s.describe()
+                ));
+                Some(s)
+            }
+            None => {
+                log::info(format!("{why}：没找到游戏窗口，用主屏"));
+                None
+            }
+        }
+    } else {
+        let s = screen::by_name(&pref);
+        if s.is_none() {
+            log::warn(format!("{why}：设置里那块屏 {pref} 不在了，用主屏"));
+        }
+        s
+    };
+    let s = picked
+        .or_else(screen::primary)
+        .unwrap_or_else(screen::fallback);
+    if pref != SCREEN_FOLLOW {
+        log::info(format!("{why}：按设置用 {}", s.describe()));
+    }
+    s
+}
+
+/// 小地图现在在哪块屏上（记着的位置没了就用主屏）。
+fn current_screen(overlay: &Overlay) -> screen::Screen {
+    screen::by_name(&overlay.screen_name())
+        .or_else(screen::primary)
+        .unwrap_or_else(screen::fallback)
+}
+
+/// 把窗口搬到某块屏上（按相对位置），并记下来。游戏换屏时也走这里。
+fn move_to_screen(app: &AppHandle, target: &screen::Screen, why: &str) {
+    let overlay = app.state::<Overlay>();
+    let Some(win) = app.get_webview_window(MINI) else {
+        return;
+    };
+    if overlay.expanded() {
+        return;
+    }
+    let Some((b, from)) = bounds_of(&win, overlay.wants_card().then(|| overlay.card_h())) else {
+        return;
+    };
+    if from.name == target.name {
+        return;
+    }
+    let moved = fit_to_screen(b, &from, target);
+    log::info(format!(
+        "{why}：{} → {}，{:.0}×{:.0} @({:.0},{:.0})",
+        from.name, target.name, moved.w, moved.h, moved.x, moved.y
+    ));
+    overlay.remember(moved, &target.name);
+    let h = moved.h + overlay.card_area();
+    ensure_place_on(app, target, Bounds { h, ..moved }, why);
+    log_rect(app, why);
+    overlay.persist(true);
+}
+
+/// 跟屏线程：设置是「跟随游戏」时，游戏换到哪块屏，小地图跟到哪块屏。
+///
+/// 两秒看一眼：`EnumWindows` 加几个只读取窗口位置的调用，很轻。不读游戏进程。
+pub fn watch_screens(app: AppHandle) {
+    std::thread::Builder::new()
+        .name("otm-screens".into())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let overlay = app.state::<Overlay>();
+            if !overlay.follow_game() || overlay.expanded() || overlay.detail() {
+                continue;
+            }
+            let Some((game, how)) = screen::of_game() else {
+                continue;
+            };
+            let now = overlay.screen_name();
+            if now == game.name {
+                continue;
+            }
+            if now.is_empty() {
+                // 还没记过屏名（旧配置）：只把名字补上，位置不动
+                *overlay.lock_screen_name() = game.name.clone();
+                continue;
+            }
+            log::info(format!("屏幕：检测到游戏在 {}（{how}）", game.describe()));
+            move_to_screen(&app, &game, "跟游戏换屏");
         })
-        .unwrap_or((1920.0, 1080.0));
+        .expect("起不了跟屏线程");
+}
+
+/// 第一次打开时：屏的右上角，留一点边。
+fn default_bounds(s: &screen::Screen) -> Bounds {
+    let (sw, sh) = s.logical();
     let size = DEFAULT_SIZE.min(sw / 3.0).max(MIN_SIZE);
     Bounds {
         x: (sw - size - EDGE).max(0.0),
@@ -957,19 +1233,99 @@ mod tests {
     #[test]
     fn bounds_survive_a_round_trip() {
         // overlay.json 就是这个格式；改字段名会让上次记的位置丢掉
-        let b = Bounds {
+        let saved = Saved {
+            screen: r"屏0x0".into(),
             x: 1440.0,
             y: 28.0,
             w: 320.0,
             h: 320.0,
         };
-        let text = serde_json::to_string(&b).unwrap();
-        assert_eq!(text, r#"{"x":1440.0,"y":28.0,"w":320.0,"h":320.0}"#);
-        let back: Bounds = serde_json::from_str(&text).unwrap();
+        let text = serde_json::to_string(&saved).unwrap();
+        let back: Saved = serde_json::from_str(&text).unwrap();
         assert_eq!(
             (back.x, back.y, back.w, back.h),
             (1440.0, 28.0, 320.0, 320.0)
         );
+        assert_eq!(back.screen, saved.screen);
+        // 旧文件没有 screen 这一项，照样能读（按主屏算）
+        let old: Saved =
+            serde_json::from_str(r#"{"x":1440.0,"y":28.0,"w":320.0,"h":320.0}"#).unwrap();
+        assert_eq!(old.screen, "");
+        assert_eq!(old.x, 1440.0);
+    }
+
+    fn scr(name: &str, w: i32, h: i32, scale: f64, x: i32, y: i32) -> screen::Screen {
+        screen::Screen {
+            name: name.into(),
+            primary: x == 0,
+            x,
+            y,
+            w,
+            h,
+            scale,
+        }
+    }
+
+    #[test]
+    fn moving_between_screens_keeps_the_relative_corner() {
+        let main = scr("主屏", 1920, 1080, 1.0, 0, 0);
+        let side = scr("副屏", 1920, 1080, 1.5, 1920, 0);
+        // 主屏右上角：留 28 的边
+        let b = Bounds {
+            x: 1920.0 - 320.0 - 28.0,
+            y: 28.0,
+            w: 320.0,
+            h: 320.0,
+        };
+        let moved = fit_to_screen(b, &main, &side);
+        // 副屏逻辑宽只有 1920/1.5 = 1280：按「在屏幕里的相对位置」搬，贴着右边
+        // （主屏上 1572/(1920-320) ≈ 0.98，搬过去 0.98×(1280-320) ≈ 943，右边留 17）
+        assert_eq!(moved.w, 320.0);
+        assert_eq!(moved.x, 943.0);
+        // 高度也跟着比例走：副屏逻辑高 720，28 在 1080 上约 2.6%，搬过去约 15
+        assert_eq!(moved.y, 15.0);
+        // 正中间的位置搬到哪块屏都在正中间
+        let mid = Bounds {
+            x: 800.0,
+            y: 380.0,
+            w: 320.0,
+            h: 320.0,
+        };
+        assert_eq!(fit_to_screen(mid, &main, &side).x, 480.0);
+    }
+
+    #[test]
+    fn a_bigger_window_than_the_screen_is_clamped() {
+        let big = scr("大", 3840, 2160, 1.0, 0, 0);
+        let small = scr("小", 1280, 720, 1.0, 3840, 0);
+        let b = Bounds {
+            x: 3000.0,
+            y: 1000.0,
+            w: 1320.0,
+            h: 825.0,
+        };
+        let moved = fit_to_screen(b, &big, &small);
+        assert_eq!((moved.w, moved.h), (1280.0, 720.0));
+        assert_eq!((moved.x, moved.y), (0.0, 0.0));
+        // 反向搬回去也不会跑到负坐标
+        let back = fit_to_screen(moved, &small, &big);
+        assert!(back.x >= 0.0 && back.y >= 0.0);
+        assert!(back.w <= 3840.0 && back.h <= 2160.0);
+    }
+
+    #[test]
+    fn screen_local_bounds_convert_to_physical_pixels() {
+        let side = scr("副屏", 1920, 1080, 1.5, 1920, 0);
+        let (x, y, w, h) = to_physical(
+            &side,
+            Bounds {
+                x: 10.0,
+                y: 20.0,
+                w: 320.0,
+                h: 420.0,
+            },
+        );
+        assert_eq!((x, y, w, h), (1920 + 15, 30, 480, 630));
     }
 
     #[test]
@@ -986,6 +1342,7 @@ mod tests {
         // 展开时窗口是整张大地图，不长卡片；松展开以后卡片照旧开着
         *o.lock_expanded() = Some(ExpandedFrom {
             bounds: Bounds::default(),
+            screen: "屏0x0".into(),
             visible: false,
         });
         assert_eq!(o.card_area(), 0.0);

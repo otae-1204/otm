@@ -406,6 +406,11 @@ async function floorsBar(page) {
  * 选择记进偏好，点某一层就回到单层；小地图不跟着变。
  */
 async function checkFloorsAll(page) {
+  // reload 后前 6 秒假回放还没进海关，先等回放进海关（有合并标注和多层楼）再量
+  await page
+    .waitForFunction(() => document.querySelector(".status")?.textContent?.includes("海关"), null, { timeout: 20000 })
+    .catch(() => {});
+  await page.waitForTimeout(300);
   const b0 = await floorsBar(page);
   record(
     "楼层条最上面是「全部」，下面一条分隔线",

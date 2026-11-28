@@ -1,14 +1,11 @@
 // 错误边界：子树抛异常时只换掉这一块，不让整页变黑。
-//
-// 界面上只留一个重试按钮（AGENTS.md：不堆说明文字）。点一下重新挂载子树，
-// 地图那边常见的情况（某一版图层没挂好）重挂一次就恢复了。
+// 界面上只留一个重试按钮（AGENTS.md：不堆说明文字）。
 
 import { Component, type ReactNode } from "react";
-import { IconRestart } from "./icons";
+import { RotateCcw } from "lucide-react";
 
 interface Props {
   children: ReactNode;
-  /** 出错时占位用的类名，默认铺满整个窗口。 */
   className?: string;
 }
 
@@ -32,12 +29,13 @@ export class ErrorBoundary extends Component<Props, State> {
     return (
       <div className={this.props.className ? `crash ${this.props.className}` : "crash"}>
         <button
-          className="ib"
+          type="button"
+          className="ib otm-glass flex h-10 w-10 items-center justify-center rounded-full text-ink-muted transition-colors hover:text-ink active:scale-95"
           title="重试"
           aria-label="重试"
           onClick={() => this.setState({ error: null })}
         >
-          <IconRestart />
+          <RotateCcw className="h-4 w-4" strokeWidth={2} />
         </button>
       </div>
     );

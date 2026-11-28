@@ -12,8 +12,6 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 # 赛季文件详情里的署名链接要交给系统浏览器；Tauri 的 webview 里 window.open 打不开外部浏览器
 tauri-plugin-opener = "2"
-# 叠加层的全局热键：显示/隐藏、按住展开、预设轮换、详情、调整模式
-tauri-plugin-global-shortcut = "2"
 otm-core = { path = "../../core" }
 # 叠加层的窗口状态和热键结果要交给界面；tauri 自己用同一套版本
 serde = { version = "1", features = ["derive"] }
@@ -22,10 +20,16 @@ serde_json = "1"
 log = "0.4"
 
 # 叠加层窗口的样式直接对 HWND 做：实机上 tao 的 show / 穿透没落到窗口上。
-# Security / Threading 是用来读进程权限的（只写进日志，看两边权限对不对得上）。
+# 全局热键走 Raw Input（Win32_UI_Input）；多屏要枚举显示器和找游戏窗口
+# （Win32_Graphics_Gdi + Win32_UI_HiDpi 读每块屏的缩放，Win32_System_Threading 只用来读
+# 那个窗口属于哪个 exe，不打开游戏进程做别的）。
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

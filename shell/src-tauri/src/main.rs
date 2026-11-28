@@ -15,8 +15,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+mod hotkey;
 mod log;
 mod overlay;
+mod screen;
 mod win;
 
 use otm_core::event::{Snapshot, SnapshotPaths};
@@ -46,8 +48,6 @@ fn main() {
     tauri::Builder::default()
         // 界面里"用系统浏览器打开链接"走 plugin:opener|open_url，权限见 capabilities/default.json
         .plugin(tauri_plugin_opener::init())
-        // 叠加层的全局热键；注册、注销都在 overlay.rs 里，界面只交键位
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             // 日志先起来：后面每一步出错都往文件里写，实机上窗口没出来时只能看它
             let local = app
@@ -83,6 +83,14 @@ fn main() {
                 dir.join("overlay.json").display()
             ));
             app.manage(overlay::Overlay::new(dir.join("overlay.json")));
+            // 全局热键：Raw Input 被动监听，只旁听不占键（RegisterHotKey 会把键独占，
+            // 用户设成 M 以后别处就打不出 M）。监听线程一直跑，绑定表由界面交过来。
+            hotkey::start({
+                let app = app.handle().clone();
+                move |action, pressed| overlay::on_hotkey(&app, action, pressed)
+            });
+            // 多屏：设置是「跟随游戏」时，游戏换屏小地图跟着换（只看窗口位置，不碰游戏进程）
+            overlay::watch_screens(app.handle().clone());
             forward_events(app.handle().clone(), watcher, game_dir_rx);
             show_window_fallback(app.handle().clone());
             Ok(())
@@ -110,6 +118,8 @@ fn main() {
             overlay::overlay_set_detail,
             overlay::overlay_set_size,
             overlay::overlay_set_hotkeys,
+            overlay::overlay_set_screen,
+            overlay::overlay_screens,
             overlay::overlay_state,
             overlay::overlay_log
         ])

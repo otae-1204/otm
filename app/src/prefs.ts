@@ -49,13 +49,35 @@ export interface Hotkeys {
 }
 
 /** 设置里热键那一页的五行，顺序就是那里的顺序。 */
-export const HOTKEY_ACTIONS: { id: keyof Hotkeys; label: string; hold: boolean }[] = [
-  { id: "show", label: "显示 / 隐藏", hold: false },
-  { id: "expand", label: "展开", hold: true },
-  { id: "preset", label: "预设轮换", hold: false },
-  { id: "detail", label: "详情卡片", hold: false },
-  { id: "adjust", label: "调整模式", hold: false },
+export type HotkeyId = keyof Hotkeys;
+
+/** 一个键按下去之后怎么算：一直按着才有（按住），还是按一下开、再按一下关（切换）。 */
+export type HotkeyMode = "hold" | "toggle";
+
+/**
+ * 每个功能默认是按住还是切换。设置里能一条一条改，改完全量存在 `hotkeyModes` 里
+ * （v6 起每个热键都带 `mode`，不再是只记改过的那些）。
+ * 展开默认"按住"（DESIGN 8 节），别的都是按一下；预设轮换只触发一次，这个值不用。
+ */
+export const DEFAULT_HOTKEY_MODE: Record<HotkeyId, HotkeyMode> = {
+  show: "toggle",
+  expand: "hold",
+  preset: "toggle",
+  detail: "toggle",
+  adjust: "toggle",
+};
+
+/** 一行热键能不能选按住/切换；预设轮换只触发一次，没有这个选项。 */
+export const HOTKEY_ACTIONS: { id: HotkeyId; label: string; mode: boolean }[] = [
+  { id: "show", label: "显示 / 隐藏", mode: true },
+  { id: "expand", label: "展开", mode: true },
+  { id: "preset", label: "预设轮换", mode: false },
+  { id: "detail", label: "详情卡片", mode: true },
+  { id: "adjust", label: "调整模式", mode: true },
 ];
+
+/** 每个热键的按住/切换，五个都有（预设那个用不上）。 */
+export type HotkeyModes = Record<HotkeyId, HotkeyMode>;
 
 /** 默认键位照 DESIGN 8 节（F6 显示/隐藏、按住 Caps 展开、F5 预设轮换），
  *  详情和调整模式 DESIGN 没定，先用旁边的 F7 / F8。 */
@@ -86,7 +108,11 @@ export interface OverlayPrefs {
   opacity: number;
   /** 正方形边长；调完记在这里，拖边框改大小也会写回来。 */
   size: number;
+  /** 放在哪块屏上：`game` 跟着游戏，否则是那块屏的名字（`screen.rs` 给的）。 */
+  screen: string;
   hotkeys: Hotkeys;
+  /** 每个热键的按住/切换。v6 起全量存在这里，旧数据缺的按 `DEFAULT_HOTKEY_MODE` 补。 */
+  hotkeyModes: HotkeyModes;
 }
 
 export const OVERLAY_RANGE = { min: 60, max: 400 } as const;
@@ -101,7 +127,9 @@ export const DEFAULT_OVERLAY: OverlayPrefs = {
   rangeMeters: 150,
   opacity: 0.92,
   size: 320,
+  screen: "game",
   hotkeys: DEFAULT_HOTKEYS,
+  hotkeyModes: { ...DEFAULT_HOTKEY_MODE },
 };
 
 export interface Prefs {
@@ -240,6 +268,27 @@ function normalizePreset(raw: unknown): Preset | null {
   };
 }
 
+/** 一个功能现在是按住还是切换（设置里改过的优先，旧数据没有就用默认值）。 */
+export function hotkeyMode(o: OverlayPrefs, id: HotkeyId): HotkeyMode {
+  return o.hotkeyModes?.[id] ?? DEFAULT_HOTKEY_MODE[id];
+}
+
+/**
+ * 每个热键的 mode：先铺默认值，再收存下来的合法值。
+ * v5 及更早只有改过的那几条（甚至是空的），到这儿补齐成五个；
+ * 预设轮换固定按"按一下"，不跟着存。
+ */
+function modes(raw: unknown): HotkeyModes {
+  const out: HotkeyModes = { ...DEFAULT_HOTKEY_MODE };
+  if (raw && typeof raw === "object") {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if ((v === "hold" || v === "toggle") && k in out) out[k as HotkeyId] = v;
+    }
+  }
+  out.preset = "toggle";
+  return out;
+}
+
 /** 叠加层偏好：认不出的字段退回默认值，版本升级、换进来的数据都走这里。 */
 export function normalizeOverlay(raw: unknown): OverlayPrefs {
   const d = DEFAULT_OVERLAY;
@@ -257,6 +306,8 @@ export function normalizeOverlay(raw: unknown): OverlayPrefs {
     rangeMeters: Math.round(num(o.rangeMeters, d.rangeMeters, OVERLAY_RANGE.min, OVERLAY_RANGE.max)),
     opacity: Math.round(num(o.opacity, d.opacity, OVERLAY_OPACITY.min, OVERLAY_OPACITY.max) * 100) / 100,
     size: Math.round(num(o.size, d.size, OVERLAY_SIZE.min, OVERLAY_SIZE.max)),
+    screen: key(o.screen, d.screen),
+    hotkeyModes: modes(o.hotkeyModes),
     hotkeys: {
       show: key(h.show, d.hotkeys.show),
       expand: key(h.expand, d.hotkeys.expand),

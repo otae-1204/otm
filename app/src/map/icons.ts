@@ -76,7 +76,8 @@ export function annotationIcon(a: Annotation, size = 26): L.DivIcon {
   return L.divIcon({
     className: `otm-anno${layerCls}`,
     html:
-      `<img src="${iconUrl(a.icon)}" width="${size}" height="${size}" alt="" draggable="false"${dataL}/>` + tag,
+      `<img src="${iconUrl(a.icon)}" width="${size}" height="${size}" style="width:${size}px;height:${size}px" alt="" draggable="false"${dataL}/>` +
+      tag,
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2],
   });
@@ -111,7 +112,7 @@ export function clusterIcon(opts: {
     "st2",
   )}${box(off, Math.round(off / 2), "st1")}${box(0, off, "st0")}<img src="${iconUrl(
     opts.icon,
-  )}" width="${s}" height="${s}" style="left:${pad}px;top:${off + pad}px" alt="" draggable="false"/><b class="cnt" style="font-size:${fs}px;height:${bh}px;line-height:${bh}px;min-width:${bh}px;padding:0 ${Math.round(
+  )}" width="${s}" height="${s}" style="left:${pad}px;top:${off + pad}px;width:${s}px;height:${s}px" alt="" draggable="false"/><b class="cnt" style="font-size:${fs}px;height:${bh}px;line-height:${bh}px;min-width:${bh}px;padding:0 ${Math.round(
     bh * 0.24,
   )}px;left:${Math.round(frame - bh * 0.5)}px;top:${Math.round(off - bh * 0.5)}px">${opts.count}</b></div>`;
   return L.divIcon({

@@ -85,6 +85,28 @@ export interface OverlayWindowState {
   dump?: string;
 }
 
+/** 一块显示器（`screen.rs` 的 ScreenInfo）。 */
+export interface ScreenInfo {
+  name: string;
+  primary: boolean;
+  /** 物理像素；label 用逻辑尺寸，见 `screenLabel`。 */
+  w: number;
+  h: number;
+  scale: number;
+}
+
+/** 问外壳有哪些显示器。浏览器里返回空数组。 */
+export async function overlayScreens(): Promise<ScreenInfo[]> {
+  return (await overlayInvoke<ScreenInfo[]>("overlay_screens")) ?? [];
+}
+
+/** 设置里怎么称呼一块屏：主屏 / 逻辑尺寸。 */
+export function screenLabel(s: ScreenInfo): string {
+  if (s.primary) return "主屏";
+  const scale = s.scale > 0 ? s.scale : 1;
+  return `${Math.round(s.w / scale)}×${Math.round(s.h / scale)}`;
+}
+
 /** 外壳给这个窗口起的名字（`main`、`mini`）；浏览器里没有。 */
 export function windowLabel(): string | null {
   try {

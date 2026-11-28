@@ -1,0 +1,528 @@
+/* Leaflet 地图层、标注徽章、合并堆栈、自己定位与叠加层小地图。
+ * 放在独立文件且不进 Tailwind @layer，保证高于 Preflight 复位规则，
+ * 不破坏 Leaflet 瓦片和标注图的原始尺寸与定位。
+ */
+
+.app {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.otm-workspace {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.otm-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 地图自成层叠上下文，避免 Leaflet pane (z-index 400+) 盖住 HUD */
+.map {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  isolation: isolate;
+  background: #0c0d0e !important;
+}
+
+/* 轻微暗角，让画布边缘与侧栏、顶栏衔接柔和 */
+.otm-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  box-shadow: inset 0 0 90px rgba(0, 0, 0, 0.32);
+}
+
+/* 防止 Tailwind Preflight 挤压 Leaflet 瓦片与 SVG */
+.leaflet-container img {
+  max-width: none !important;
+  max-height: none !important;
+}
+
+/* 出错占位 */
+.crash {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  z-index: 10;
+}
+
+.crash.full {
+  position: fixed;
+}
+
+/* —— 地图标注 —— */
+.otm-anno {
+  transition: filter 0.14s ease, transform 0.14s ease;
+}
+
+.otm-anno img {
+  display: block;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.78));
+  transition: filter 0.14s ease;
+}
+
+.otm-anno:hover img {
+  filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.6)) brightness(1.16);
+}
+
+/* 赛季文件徽章：30px 起、2px 种类色边框、8px 圆角、物品图 1.35x 居中裁边 */
+.otm-doc {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  border-style: solid;
+  border-color: var(--c);
+  background: rgba(15, 16, 18, 0.94);
+  color: #e9eff8;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+  transition: filter 0.14s ease, box-shadow 0.14s ease, transform 0.14s ease;
+}
+
+.otm-doc svg {
+  position: absolute;
+  inset: 13%;
+  width: 74%;
+  height: 74%;
+}
+
+.otm-doc-img {
+  overflow: hidden;
+}
+
+.otm-doc-img img,
+.otm-anno:hover .otm-doc-img img {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  max-width: none;
+  transform: translate(-50%, -50%);
+  filter: none;
+}
+
+.otm-doc-anno:hover .otm-doc {
+  filter: brightness(1.16);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--c) 55%, white 20%);
+}
+
+/* 单个标注右上角楼层标签（「全部」楼层模式） */
+.otm-anno .ft {
+  position: absolute;
+  left: calc(100% - 5px);
+  top: -5px;
+  font: 600 10px/14px var(--font-sans);
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #0e0f11;
+  color: #d7d5cf;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+
+/* 筛选子类标签里的 14px 裁剪物品图（与地图徽章同样 1.35x 居中裁边） */
+.sc.season .si {
+  position: relative;
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #121315;
+}
+
+.sc.season .si img {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 19px;
+  height: 19px;
+  max-width: none;
+  transform: translate(-50%, -50%);
+  filter: none;
+}
+
+.sc.on .si {
+  background: rgba(12, 13, 15, 0.65);
+}
+
+/* 合并标注堆栈 */
+.otm-stack {
+  position: relative;
+}
+
+.otm-stack .st {
+  position: absolute;
+  display: block;
+  border: 1.5px solid var(--c);
+  background: rgba(18, 19, 22, 0.55);
+  transition: background-color 0.14s ease, transform 0.14s ease;
+}
+
+.otm-stack .st2 {
+  opacity: 0.34;
+}
+
+.otm-stack .st1 {
+  opacity: 0.62;
+}
+
+.otm-stack .st0 {
+  background: rgba(18, 19, 22, 0.92);
+}
+
+.otm-stack img {
+  position: absolute;
+  display: block;
+}
+
+.otm-stack .cnt {
+  position: absolute;
+  display: block;
+  border-radius: 999px;
+  background: var(--c);
+  color: #131210;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  letter-spacing: -0.2px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+  transition: filter 0.14s ease;
+}
+
+.otm-cluster {
+  cursor: pointer;
+}
+
+.otm-cluster:hover .st0 {
+  background: rgba(34, 36, 40, 0.96);
+}
+
+.otm-cluster:hover .cnt {
+  filter: brightness(1.12);
+}
+
+/* 玩家定位箭头与视野锥 */
+.otm-me {
+  position: relative;
+}
+
+.otm-me .arrow {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.otm-me .arrow svg {
+  fill: #ffffff;
+  stroke: #131416;
+  stroke-width: 1.25;
+  filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.55));
+}
+
+.otm-me .dot {
+  position: absolute;
+  left: 7px;
+  top: 7px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.25);
+}
+
+.otm-me .cone {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 150px;
+  height: 150px;
+  margin: -75px 0 0 -75px;
+  clip-path: polygon(50% 50%, 36% 0, 64% 0);
+  background: linear-gradient(to top, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.24));
+  transform-origin: 50% 50%;
+  pointer-events: none;
+}
+
+.otm-me.stale .arrow svg {
+  fill: var(--accent);
+  stroke: #131416;
+  filter: drop-shadow(0 0 6px rgba(198, 173, 127, 0.6));
+}
+
+.otm-me.stale .dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(198, 173, 127, 0.3);
+}
+
+.otm-stale-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px !important;
+  width: max-content !important;
+  padding: 0 10px;
+  border-radius: 14px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+}
+
+.otm-stale-label svg {
+  flex: none;
+}
+
+/* —— 叠加层：小地图窗口（?view=mini，DESIGN 7.5，保持透明无主窗口底板） —— */
+body.mini-window,
+body.mini-window #root {
+  background: transparent !important;
+}
+
+.mini-root {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mini {
+  position: relative;
+  flex: none;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(20, 23, 28, 0.5);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+  opacity: var(--mini-opacity, 0.92);
+}
+
+.mini.circle {
+  border-radius: 50%;
+}
+
+.mini-root.big .mini {
+  position: absolute;
+  inset: 0;
+  aspect-ratio: auto;
+  border-radius: 22px;
+}
+
+.mini-mapbox {
+  position: absolute;
+  transform-origin: 50% 50%;
+}
+
+.mini-mapbox > .map {
+  position: absolute;
+  inset: 0;
+}
+
+.mini-tag {
+  position: absolute;
+  font-size: 13px;
+  line-height: 1;
+  padding: 3px 8px;
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #e8ecef;
+  white-space: nowrap;
+}
+
+.mini-tag.bl {
+  left: 10px;
+  bottom: 10px;
+}
+
+.mini-tag.br {
+  right: 10px;
+  bottom: 10px;
+}
+
+/* 圆形时四个角是空的，往内收 17% 保证四角都在圆内 */
+.mini.circle .mini-tag.bl {
+  left: 17%;
+  bottom: 17%;
+}
+
+.mini.circle .mini-tag.br {
+  right: 17%;
+  bottom: 17%;
+}
+
+.mini-root.big .mini-tag {
+  font-size: 15px;
+  padding: 4px 12px;
+}
+
+.mini-root.big .mini-tag.bl {
+  left: 16px;
+  bottom: 16px;
+}
+
+.mini-root.big .mini-tag.br {
+  right: 16px;
+  bottom: 16px;
+}
+
+.mini-center {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  filter: drop-shadow(0 0 8px rgba(198, 173, 127, 0.45));
+}
+
+.mini-stale {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 22px);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 13px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
+}
+
+.mini.adjust {
+  box-shadow: inset 0 0 0 2px rgba(198, 173, 127, 0.88);
+}
+
+.mini-drag {
+  position: absolute;
+  inset: 0;
+  cursor: move;
+}
+
+/* 叠加层详情卡片（高度由界面量出来报给外壳） */
+.minicard {
+  position: relative;
+  flex: none;
+  height: auto;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  overflow: hidden;
+  background: rgba(23, 24, 27, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+}
+
+.minicard .mcp {
+  flex: none;
+  height: 180px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, #24262b, #18191c);
+  overflow: hidden;
+}
+
+.minicard .mcp img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.minicard .mcb {
+  padding: 10px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.minicard .mct {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.minicard .mct img {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 4px;
+}
+
+.minicard .mct span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.minicard .mct b {
+  margin-left: auto;
+  color: var(--accent);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.minicard .mcd {
+  font-size: 13px;
+  line-height: 1.48;
+  color: #d6d4cf;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.minicard .mcf {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.fc {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 4px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: #d5d3cd;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}

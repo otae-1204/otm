@@ -1,0 +1,148 @@
+@import "tailwindcss";
+@import "./map.css";
+
+@theme {
+  --font-sans: "Inter", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: #0c0d0e;
+  --color-chrome: #131416;
+  --color-surface: #17181b;
+  --color-surface-elevated: #1e2024;
+  --color-ink: #e6e4df;
+  --color-ink-muted: #908e87;
+  --color-ink-dim: #615f59;
+  --color-accent: #c6ad7f;
+  --color-accent-hover: #d5be93;
+  --color-accent-ink: #141310;
+  --color-ok: #49b87a;
+  --color-danger: #e05c5c;
+  --color-season: #7c97ff;
+}
+
+:root {
+  --bg: #0c0d0e;
+  --panel: rgba(19, 20, 22, 0.94);
+  --panel-solid: #17181b;
+  --line: rgba(255, 255, 255, 0.075);
+  --line-strong: rgba(255, 255, 255, 0.13);
+  --text: #e6e4df;
+  --muted: #908e87;
+  --dim: #615f59;
+  --accent: #c6ad7f;
+  --accent-ink: #141310;
+  --c-extract: #49b87a;
+  --c-scav: #5a9ee6;
+  --c-key: #d49c48;
+  --c-quest: #d976b0;
+  --c-loot: #9b8ed6;
+  --c-boss: #e05c5c;
+  --c-spawn: #828791;
+  --c-transit: #e05c5c;
+  --c-shared: #4cbdb6;
+  --c-warn: #c6ad7f;
+  --c-danger: #e05c5c;
+  --c-season: #7c97ff;
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--text);
+    background-color: var(--bg);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    user-select: none;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+}
+
+/* 细滚动条 */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.11);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* 地图上的哑光战术浮层（楼层栏、缩放条、卡片） */
+.otm-glass {
+  background: rgba(19, 20, 22, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.095);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow:
+    0 10px 30px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+/* 实底弹出面（设置弹窗、赛季抽屉、地图选择器） */
+.otm-glass-solid {
+  background: #17181b;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* 状态圆点呼吸脉冲 */
+@keyframes otm-pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(198, 173, 127, 0.48);
+  }
+  70% {
+    box-shadow: 0 0 0 5px rgba(198, 173, 127, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(198, 173, 127, 0);
+  }
+}
+
+@keyframes otm-pulse-live {
+  0% {
+    box-shadow: 0 0 0 0 rgba(73, 184, 122, 0.42);
+  }
+  70% {
+    box-shadow: 0 0 0 5px rgba(73, 184, 122, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(73, 184, 122, 0);
+  }
+}
+
+.otm-dot-live {
+  animation: otm-pulse-live 2.8s ease-out infinite;
+}
+
+.otm-dot-wait {
+  animation: otm-pulse-ring 1.8s ease-out infinite;
+}

@@ -10,13 +10,13 @@
 #[cfg(windows)]
 pub use imp::{
     click_through, describe, fits, fits_size, force_show, hide, hide_from_taskbar, in_taskbar,
-    is_click_through, is_visible, place, size,
+    is_click_through, is_visible, place, rect, size,
 };
 
 #[cfg(not(windows))]
 pub use stub::{
     click_through, describe, fits, fits_size, force_show, hide, hide_from_taskbar, in_taskbar,
-    is_click_through, is_visible, place, size,
+    is_click_through, is_visible, place, rect, size,
 };
 
 #[cfg(windows)]
@@ -100,7 +100,7 @@ mod imp {
     }
 
     /// 窗口矩形（物理像素）：`(left, top, right, bottom)`。
-    fn rect(h: HWND) -> Option<(i32, i32, i32, i32)> {
+    fn rect_of_hwnd(h: HWND) -> Option<(i32, i32, i32, i32)> {
         let mut r = RECT {
             left: 0,
             top: 0,
@@ -114,28 +114,27 @@ mod imp {
     }
 
     fn rect_of(h: HWND) -> String {
-        let Some((l, t, r, b)) = rect(h) else {
+        let Some((l, t, r, b)) = rect_of_hwnd(h) else {
             return "拿不到矩形".into();
         };
         format!("{l},{t},{r},{b}({}×{})", r - l, b - t)
     }
 
-    /// 位置和大小一次设好（逻辑像素，按屏幕缩放换成物理像素），返回设完读回来的矩形。
+    /// 窗口矩形（物理像素）。多屏缩放不一样时只有物理像素没有歧义，位置都按它算。
+    pub fn rect(win: &Window) -> Option<(i32, i32, i32, i32)> {
+        rect_of_hwnd(hwnd(win)?)
+    }
+
+    /// 位置和大小一次设好（物理像素），返回设完读回来的矩形。
     ///
     /// tao 的 `set_position` / `set_size` 也是派发回事件循环的，实机上这类派发整个没生效，
     /// 所以这里直接 `SetWindowPos`；两边设的是同一组数，谁成功都一样。
-    pub fn place(win: &Window, x: f64, y: f64, w: f64, h: f64) -> String {
+    pub fn place(win: &Window, x: i32, y: i32, w: i32, h: i32) -> String {
         // 注意别把 `h`（高度）遮住，两个都在用
         let Some(hw) = hwnd(win) else {
             return "改位置：拿不到 HWND".into();
         };
-        let scale = win.scale_factor().unwrap_or(1.0);
-        let (x, y, w, hh) = (
-            (x * scale).round() as i32,
-            (y * scale).round() as i32,
-            (w * scale).round() as i32,
-            (h * scale).round() as i32,
-        );
+        let hh = h;
         unsafe {
             SetWindowPos(
                 hw,
@@ -147,37 +146,29 @@ mod imp {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
-        format!(
-            "改位置：要 {x},{y} {w}×{hh}（缩放 {scale}）→ 现在 {}",
-            rect_of(hw)
-        )
+        format!("改位置：要 {x},{y} {w}×{hh} → 现在 {}", rect_of(hw))
     }
 
-    /// 现在的矩形跟要的差得远不远（逻辑像素，容忍 2px）：判断 tao 的位置/大小有没有生效。
-    pub fn fits(win: &Window, x: f64, y: f64, w: f64, h: f64) -> Option<bool> {
-        let scale = win.scale_factor().unwrap_or(1.0);
-        let (l, t, r, b) = rect(hwnd(win)?)?;
-        let (lx, ly) = (l as f64 / scale, t as f64 / scale);
-        let (lw, lh) = ((r - l) as f64 / scale, (b - t) as f64 / scale);
-        let near = |a: f64, b: f64| (a - b).abs() <= 2.0;
-        Some(near(lx, x) && near(ly, y) && near(lw, w) && near(lh, h))
+    /// 现在的矩形跟要的差得远不远（物理像素，容忍 2px）：判断 Tauri 的位置/大小有没有生效。
+    pub fn fits(win: &Window, x: i32, y: i32, w: i32, h: i32) -> Option<bool> {
+        let (l, t, r, b) = rect_of_hwnd(hwnd(win)?)?;
+        let near = |a: i32, b: i32| (a - b).abs() <= 2;
+        Some(near(l, x) && near(t, y) && near(r - l, w) && near(b - t, h))
     }
 
-    /// 只比大小（逻辑像素，容忍 2px）。
-    pub fn fits_size(win: &Window, w: f64, h: f64) -> Option<bool> {
-        let scale = win.scale_factor().unwrap_or(1.0);
-        let (l, t, r, b) = rect(hwnd(win)?)?;
-        let near = |a: f64, b: f64| (a - b).abs() <= 2.0;
-        Some(near((r - l) as f64 / scale, w) && near((b - t) as f64 / scale, h))
+    /// 只比大小（物理像素，容忍 2px）。
+    pub fn fits_size(win: &Window, w: i32, h: i32) -> Option<bool> {
+        let (l, t, r, b) = rect_of_hwnd(hwnd(win)?)?;
+        let near = |a: i32, b: i32| (a - b).abs() <= 2;
+        Some(near(r - l, w) && near(b - t, h))
     }
 
-    /// 只改大小。
-    pub fn size(win: &Window, w: f64, h: f64) -> String {
+    /// 只改大小（物理像素）。
+    pub fn size(win: &Window, w: i32, h: i32) -> String {
         let Some(hwnd) = hwnd(win) else {
             return "改大小：拿不到 HWND".into();
         };
-        let scale = win.scale_factor().unwrap_or(1.0);
-        let (w, hh) = ((w * scale).round() as i32, (h * scale).round() as i32);
+        let hh = h;
         unsafe {
             SetWindowPos(
                 hwnd,
@@ -189,10 +180,7 @@ mod imp {
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
-        format!(
-            "改大小：要 {w}×{hh}（缩放 {scale}）→ 现在 {}",
-            rect_of(hwnd)
-        )
+        format!("改大小：要 {w}×{hh} → 现在 {}", rect_of(hwnd))
     }
 
     /// 藏起来。
@@ -288,12 +276,16 @@ mod stub {
         "（只有 Windows 才动任务栏）".into()
     }
 
-    pub fn place(_win: &Window, _x: f64, _y: f64, _w: f64, _h: f64) -> String {
+    pub fn place(_win: &Window, _x: i32, _y: i32, _w: i32, _h: i32) -> String {
         "（只有 Windows 才直接改位置）".into()
     }
 
-    pub fn size(_win: &Window, _w: f64, _h: f64) -> String {
+    pub fn size(_win: &Window, _w: i32, _h: i32) -> String {
         "（只有 Windows 才直接改大小）".into()
+    }
+
+    pub fn rect(_win: &Window) -> Option<(i32, i32, i32, i32)> {
+        None
     }
 
     pub fn hide(_win: &Window) -> String {
@@ -308,11 +300,11 @@ mod stub {
         None
     }
 
-    pub fn fits(_win: &Window, _x: f64, _y: f64, _w: f64, _h: f64) -> Option<bool> {
+    pub fn fits(_win: &Window, _x: i32, _y: i32, _w: i32, _h: i32) -> Option<bool> {
         None
     }
 
-    pub fn fits_size(_win: &Window, _w: f64, _h: f64) -> Option<bool> {
+    pub fn fits_size(_win: &Window, _w: i32, _h: i32) -> Option<bool> {
         None
     }
 
