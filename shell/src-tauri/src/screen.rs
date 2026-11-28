@@ -113,11 +113,11 @@ mod imp {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR,
-        MONITORINFO, MONITORINFOF_PRIMARY, MONITOR_DEFAULTTONEAREST,
+        MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetWindowTextW, IsWindowVisible,
+        EnumWindows, GetClassNameW, GetWindowTextW, IsWindowVisible, MONITORINFOF_PRIMARY,
     };
 
     use super::{fallback, title_is_game, Screen, GAME_CLASS, GAME_TITLE};
